@@ -1,5 +1,5 @@
 #!/usr/bin/with-contenv bash
-scriptVersion="1.5.3"
+scriptVersion="1.5.4"
 SMA_PATH="/usr/local/sma"
 
 if [ -f /config/setup_version.txt ]; then
@@ -59,6 +59,14 @@ uv pip install --system --upgrade --no-cache-dir --break-system-packages \
   apprise && \
 echo "*** install nightly yt-dlp ***" && \
 uv pip install --system --upgrade --no-cache-dir --break-system-packages --pre "yt-dlp[default]" && \
+echo "*** install beets dependencies ***" && \
+uv pip install --system --upgrade --no-cache-dir --break-system-packages \
+  filetype \
+  lap \
+  numpy \
+  packaging \
+  platformdirs \
+  requests-ratelimiter && \
 echo "*** install beets without the problematic replaygain plugin dependencies ***" && \
 uv pip install --system --upgrade --no-cache-dir --break-system-packages --pre --no-deps beets \
   confuse \
