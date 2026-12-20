@@ -139,8 +139,8 @@ enableBeetsMusicbrainz () {
 		echo "WARNING: Add musicbrainz to the plugins in $1, Beets cannot match albums without it"
 	fi
 	if ! grep -q '^musicbrainz:' "$1"; then
-		printf '\nmusicbrainz:\n    data_source_mismatch_penalty: 0.0\n' >> "$1" || \
-			echo "WARNING: Set data_source_mismatch_penalty to 0.0 for musicbrainz in $1, Beets may reject good matches without it"
+		printf '\nmusicbrainz:\n    genres: yes\n    data_source_mismatch_penalty: 0.0\n' >> "$1" || \
+			echo "WARNING: Set genres to yes and data_source_mismatch_penalty to 0.0 for musicbrainz in $1, Beets may reject good matches without it"
 	fi
 }
 
