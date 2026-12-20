@@ -70,6 +70,9 @@ import:
     languages: ['en']
     group_albums: no
 
+musicbrainz:
+    data_source_mismatch_penalty: 0.0 # chroma counts as a second source, 0.5 would reject perfect matches
+
 chroma:
     auto: no
 
