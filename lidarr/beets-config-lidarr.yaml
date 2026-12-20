@@ -83,8 +83,8 @@ lastgenre:
     auto: yes
     canonical: yes
     count: 3
-    fallback: None
-    force: yes
+    fallback: null
+    force: no
     min_weight: 10
     prefer_specific: no
     source: album

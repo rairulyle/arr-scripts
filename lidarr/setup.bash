@@ -143,8 +143,23 @@ enableBeetsMusicbrainz () {
 			echo "WARNING: Set data_source_mismatch_penalty to 0.0 for musicbrainz in $1, Beets may reject good matches without it"
 	fi
 }
-enableBeetsMusicbrainz /config/extended/beets-config.yaml
-enableBeetsMusicbrainz /config/extended/beets-config-lidarr.yaml
+
+# YAML reads "None" as text, so failed Last.fm lookups replaced every genre with it.
+preserveBeetsGenres () {
+	if ! sed -n '/^lastgenre:/,/^[^[:space:]#]/p' "$1" | grep -Eq '^[[:space:]]+fallback:[[:space:]]*None[[:space:]]*$'; then
+		return
+	fi
+	if sed -i -E '/^lastgenre:/,/^[^[:space:]#]/{s/^([[:space:]]+fallback:[[:space:]]*)None[[:space:]]*$/\1null/;s/^([[:space:]]+force:[[:space:]]*)yes\b/\1no/}' "$1"; then
+		echo "Beets now keeps existing genres in $1"
+	else
+		echo "WARNING: Set fallback to null and force to no for lastgenre in $1, Beets overwrites genres without it"
+	fi
+}
+
+for beetsConfig in /config/extended/beets-config.yaml /config/extended/beets-config-lidarr.yaml; do
+	enableBeetsMusicbrainz "$beetsConfig"
+	preserveBeetsGenres "$beetsConfig"
+done
 
 if [ ! -f /config/extended/deemix_config.json ]; then
   echo "Download Deemix config..."
