@@ -57,9 +57,10 @@ uv pip install --system --upgrade --no-cache-dir --break-system-packages \
   deemix \
   langdetect \
   apprise && \
-echo "*** install nightly yt-dlp and beets without the problematic replaygain plugin dependencies ***" && \
-uv pip install --system --upgrade --no-cache-dir --break-system-packages --pre yt-dlp[default] \
-  --no-deps beets \
+echo "*** install nightly yt-dlp ***" && \
+uv pip install --system --upgrade --no-cache-dir --break-system-packages --pre "yt-dlp[default]" && \
+echo "*** install beets without the problematic replaygain plugin dependencies ***" && \
+uv pip install --system --upgrade --no-cache-dir --break-system-packages --pre --no-deps beets \
   confuse \
   mediafile \
   munkres \
