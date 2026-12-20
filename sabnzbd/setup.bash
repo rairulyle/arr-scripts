@@ -1,5 +1,5 @@
 #!/usr/bin/with-contenv bash
-scriptVersion="3.2"
+scriptVersion="3.3"
 
 if [ -f /config/setup_version.txt ]; then
   source /config/setup_version.txt
