@@ -1,4 +1,4 @@
-plugins: embedart
+plugins: musicbrainz embedart
 art_filename: folder
 threaded: no
 per_disc_numbering: yes
