@@ -1,4 +1,4 @@
-plugins: chroma embedart lastgenre lyrics
+plugins: musicbrainz chroma embedart lastgenre lyrics
 art_filename: folder
 threaded: yes
 per_disc_numbering: yes
