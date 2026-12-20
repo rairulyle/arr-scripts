@@ -1,4 +1,4 @@
-plugins: chroma embedart lastgenre lyrics
+plugins: musicbrainz chroma embedart lastgenre lyrics
 art_filename: folder
 threaded: yes
 per_disc_numbering: yes
@@ -70,6 +70,10 @@ import:
     languages: ['en']
     group_albums: no
 
+musicbrainz:
+    genres: yes
+    data_source_mismatch_penalty: 0.0 # chroma counts as a second source, 0.5 would reject perfect matches
+
 chroma:
     auto: no
 
@@ -80,8 +84,8 @@ lastgenre:
     auto: yes
     canonical: yes
     count: 3
-    fallback: None
-    force: yes
+    fallback: null
+    force: no
     min_weight: 10
     prefer_specific: no
     source: album

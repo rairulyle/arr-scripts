@@ -1,5 +1,5 @@
 #!/usr/bin/with-contenv bash
-scriptVersion="1.5.4"
+scriptVersion="1.5.5"
 SMA_PATH="/usr/local/sma"
 
 if [ -f /config/setup_version.txt ]; then
@@ -127,6 +127,39 @@ if [ ! -f /config/extended/beets-config-lidarr.yaml ]; then
 	curl -sfL "https://raw.githubusercontent.com/rairulyle/arr-scripts/main/lidarr/beets-config-lidarr.yaml" -o /config/extended/beets-config-lidarr.yaml
 	echo "Done"
 fi
+
+# Beets only queries MusicBrainz when its plugin is listed. To opt out, set "disabled_plugins: musicbrainz" in the config.
+enableBeetsMusicbrainz () {
+	if ! grep -q '^plugins:' "$1" || grep -Eq '^(plugins:[^#]*|[[:space:]]*-[[:space:]]*)\bmusicbrainz\b' "$1"; then
+		echo "Beets musicbrainz plugin already enabled in $1"
+	elif grep -Eq '^plugins:[[:space:]]*(\[|[[:alnum:]])' "$1" && \
+		sed -i -E -e 's/^(plugins:[[:space:]]*)\[/\1[musicbrainz, /' -e 's/^(plugins:[[:space:]]*)([[:alnum:]])/\1musicbrainz \2/' "$1"; then
+		echo "Enabled the Beets musicbrainz plugin in $1"
+	else
+		echo "WARNING: Add musicbrainz to the plugins in $1, Beets cannot match albums without it"
+	fi
+	if ! grep -q '^musicbrainz:' "$1"; then
+		printf '\nmusicbrainz:\n    genres: yes\n    data_source_mismatch_penalty: 0.0\n' >> "$1" || \
+			echo "WARNING: Set genres to yes and data_source_mismatch_penalty to 0.0 for musicbrainz in $1, Beets may reject good matches without it"
+	fi
+}
+
+# YAML reads "None" as text, so failed Last.fm lookups replaced every genre with it.
+preserveBeetsGenres () {
+	if ! sed -n '/^lastgenre:/,/^[^[:space:]#]/p' "$1" | grep -Eq '^[[:space:]]+fallback:[[:space:]]*None[[:space:]]*$'; then
+		return
+	fi
+	if sed -i -E '/^lastgenre:/,/^[^[:space:]#]/{s/^([[:space:]]+fallback:[[:space:]]*)None[[:space:]]*$/\1null/;s/^([[:space:]]+force:[[:space:]]*)yes\b/\1no/}' "$1"; then
+		echo "Beets now keeps existing genres in $1"
+	else
+		echo "WARNING: Set fallback to null and force to no for lastgenre in $1, Beets overwrites genres without it"
+	fi
+}
+
+for beetsConfig in /config/extended/beets-config.yaml /config/extended/beets-config-lidarr.yaml; do
+	enableBeetsMusicbrainz "$beetsConfig"
+	preserveBeetsGenres "$beetsConfig"
+done
 
 if [ ! -f /config/extended/deemix_config.json ]; then
   echo "Download Deemix config..."
