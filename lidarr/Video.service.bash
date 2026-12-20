@@ -1,6 +1,7 @@
 #!/usr/bin/with-contenv bash
 scriptVersion="4.0"
 scriptName="Video"
+imvdbUserAgent="Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/116.0"
 
 ### Import Settings
 source /config/extended.conf
@@ -97,6 +98,55 @@ Configuration () {
 	log "CONFIG :: Complete"
 }
 
+ImvdbRequest () {
+	# $1 = url, $2 = output file. Do not call in a subshell, imvdbBlocked would be lost
+	if [ "$imvdbBlocked" == "true" ]; then
+		return 1
+	fi
+
+	for retryDelay in 2 5 10 ""; do
+		sleep 1
+		rm -f "$2"
+		imvdbHttpCode=$(curl -s "$1" --compressed --connect-timeout 10 --max-time 30 -o "$2" -w '%{http_code}' -H "User-Agent: $imvdbUserAgent" -H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8' -H 'Accept-Language: en-US,en;q=0.5' -H 'Accept-Encoding: gzip, deflate, br' -H 'DNT: 1' -H 'Connection: keep-alive' -H 'Upgrade-Insecure-Requests: 1' -H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Site: none' -H 'Sec-Fetch-User: ?1') || imvdbHttpCode="000"
+
+		case "$imvdbHttpCode" in
+			200)
+				if [ -s "$2" ]; then
+					return 0
+				fi
+				imvdbRequestError="Empty response"
+				;;
+			403 | 429)
+				log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ERROR :: HTTP $imvdbHttpCode :: $1 :: Blocked by imvdb, stopping IMVDB requests for the rest of this run..."
+				imvdbBlocked="true"
+				return 1
+				;;
+			000)
+				imvdbRequestError="Timeout or connection error"
+				;;
+			5*)
+				imvdbRequestError="HTTP $imvdbHttpCode"
+				;;
+			*)
+				log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ERROR :: HTTP $imvdbHttpCode :: $1 :: Skipping..."
+				return 1
+				;;
+		esac
+
+		if [ -n "$retryDelay" ]; then
+			log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ERROR :: $imvdbRequestError :: $1 :: Retrying in $retryDelay seconds..."
+			sleep "$retryDelay"
+		fi
+	done
+
+	log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ERROR :: $imvdbRequestError :: $1 :: All attempts failed, skipping..."
+	return 1
+}
+
+ImvdbRecordIsValid () {
+	jq -e '.song_title | strings | length > 0' "$1" >/dev/null 2>&1
+}
+
 ImvdbCache () {
 	if [ -z "$artistImvdbSlug" ]; then
 		return
@@ -114,25 +164,28 @@ ImvdbCache () {
 		echo -n "$lidarrArtistName" > /config/extended/cache/imvdb/$artistImvdbSlug
 	fi
 
-	count=0
-	attemptError="false"
-	until false; do
-		count=$(( $count + 1 ))
-		artistImvdbVideoUrls=$(curl -s "https://imvdb.com/n/$artistImvdbSlug" --compressed -H 'User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/116.0' -H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8' -H 'Accept-Language: en-US,en;q=0.5' -H 'Accept-Encoding: gzip, deflate, br' -H 'DNT: 1' -H 'Connection: keep-alive' -H 'Upgrade-Insecure-Requests: 1' -H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Site: none' -H 'Sec-Fetch-User: ?1' | grep "$artistImvdbSlug" | grep -Eoi '<a [^>]+>' | grep -Eo 'href="[^\"]+"' | grep -Eo '(http|https)://[^"]+' | grep -i ".com/video/$artistImvdbSlug/" | sed "s%/[0-9]$%%g" | sort -u)
-		if echo "$artistImvdbVideoUrls" | grep -i "imvdb.com" | read; then
-			break
-		else
-			log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ERROR :: Cannot connect to imvdb, retrying..."
-			sleep 0.5
-		fi
-		if [ $count == 10 ]; then
-			log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ${imvdbProcessCount}/${artistImvdbVideoUrlsCount} :: ERROR :: All attempts at connecting failed, skipping..."
-			attemptError="true"
-			break
+	for imvdbVideoData in /config/extended/cache/imvdb/"$lidarrArtistMusicbrainzId"--*.json; do
+		if [ -f "$imvdbVideoData" ] && ! ImvdbRecordIsValid "$imvdbVideoData"; then
+			log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: Removing invalid cache record :: $(basename "$imvdbVideoData")"
+			rm "$imvdbVideoData"
 		fi
 	done
 
-	if [ "$attemptError" == "true" ]; then
+	# Kept outside of the imvdb cache folder, every file in there is treated as a video record or an artist slug
+	imvdbPageFile="/config/extended/cache/imvdb-page.tmp"
+	imvdbRecordFile="/config/extended/cache/imvdb-record.tmp"
+
+	if ! ImvdbRequest "https://imvdb.com/n/$artistImvdbSlug" "$imvdbPageFile"; then
+		imvdbCacheFailed="true"
+		rm -f "$imvdbPageFile"
+		return
+	fi
+
+	artistImvdbVideoUrls=$(grep "$artistImvdbSlug" "$imvdbPageFile" | grep -Eoi '<a [^>]+>' | grep -Eo 'href="[^\"]+"' | grep -Eo '(http|https)://[^"]+' | grep -i ".com/video/$artistImvdbSlug/" | sed "s%/[0-9]$%%g" | sort -u)
+	rm -f "$imvdbPageFile"
+
+	if [ -z "$artistImvdbVideoUrls" ]; then
+		log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: No videos found on imvdb"
 		return
 	fi
 
@@ -142,69 +195,49 @@ ImvdbCache () {
 	if [ "$artistImvdbVideoUrlsCount" == "$cachedArtistImvdbVideoUrlsCount" ]; then
 		log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: Cache is already up-to-date ($artistImvdbVideoUrlsCount==$cachedArtistImvdbVideoUrlsCount), skipping..."
 		return
-	else
-		log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: Cache needs updating (${artistImvdbVideoUrlsCount}!=${cachedArtistImvdbVideoUrlsCount})..."
+	fi
+	log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: Cache needs updating (${artistImvdbVideoUrlsCount}!=${cachedArtistImvdbVideoUrlsCount})..."
+
+	imvdbProcessCount=0
+	imvdbNewRecordCount=0
+	for imvdbVideoUrl in $(echo "$artistImvdbVideoUrls"); do
+		imvdbProcessCount=$(( $imvdbProcessCount + 1 ))
+		imvdbVideoUrlSlug=$(basename "$imvdbVideoUrl")
+		imvdbVideoData="/config/extended/cache/imvdb/$lidarrArtistMusicbrainzId--$imvdbVideoUrlSlug.json"
+
+		if [ -f "$imvdbVideoData" ]; then
+			log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ${imvdbProcessCount}/${artistImvdbVideoUrlsCount} :: Video Data already downloaded"
+			continue
+		fi
+
+		log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ${imvdbProcessCount}/${artistImvdbVideoUrlsCount} :: Downloading Video data"
+		if ! ImvdbRequest "$imvdbVideoUrl" "$imvdbPageFile"; then
+			imvdbCacheFailed="true"
+			if [ "$imvdbBlocked" == "true" ]; then
+				break
+			fi
+			continue
+		fi
+
+		imvdbVideoId=$(grep "<p>ID:" "$imvdbPageFile" | grep -o "[[:digit:]]*")
+		if ImvdbRequest "https://imvdb.com/api/v1/video/$imvdbVideoId?include=sources,featured,credits" "$imvdbRecordFile" && ImvdbRecordIsValid "$imvdbRecordFile"; then
+			mv "$imvdbRecordFile" "$imvdbVideoData"
+			imvdbNewRecordCount=$(( $imvdbNewRecordCount + 1 ))
+			log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ${imvdbProcessCount}/${artistImvdbVideoUrlsCount} :: Download Complete"
+		else
+			imvdbCacheFailed="true"
+			log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ${imvdbProcessCount}/${artistImvdbVideoUrlsCount} :: ERROR :: No video data, skipping..."
+		fi
+	done
+	rm -f "$imvdbPageFile" "$imvdbRecordFile"
+
+	# A failed request alone must not trigger re-processing of a completed artist
+	if [ "$imvdbCacheFailed" != "true" ] || [ "$imvdbNewRecordCount" -gt 0 ]; then
 		if [ -f "/config/extended/logs/video/complete/$lidarrArtistMusicbrainzId" ]; then
 			log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: Removing Artist completed log file to allow artist re-processing..."
 			rm "/config/extended/logs/video/complete/$lidarrArtistMusicbrainzId"
 		fi
 	fi
-
-	sleep 0.5
-	imvdbProcessCount=0
-	for imvdbVideoUrl in $(echo "$artistImvdbVideoUrls"); do
-		imvdbProcessCount=$(( $imvdbProcessCount + 1 ))
-		imvdbVideoUrlSlug=$(basename "$imvdbVideoUrl")
-		imvdbVideoData="/config/extended/cache/imvdb/$lidarrArtistMusicbrainzId--$imvdbVideoUrlSlug.json"
-		#echo "$imvdbVideoUrl :: $imvdbVideoUrlSlug :: $imvdbVideoId"
-
-		log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ${imvdbProcessCount}/${artistImvdbVideoUrlsCount} :: Caching video data..."
-		if [ -f "$imvdbVideoData" ]; then
-			if [ ! -s "$imvdbVideoData" ]; then # if empty, delete file
-				rm "$imvdbVideoData"
-			fi
-		fi
-
-		if [ -f "$imvdbVideoData" ]; then
-			if jq -e . >/dev/null 2>&1 <<<"$(cat "$imvdbVideoData")"; then # verify file is valid json
-				log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ${imvdbProcessCount}/${artistImvdbVideoUrlsCount} :: Video Data already downloaded"
-				continue
-			fi
-		fi
-
-		if [ ! -f "$imvdbVideoData" ]; then
-			count=0
-			until false; do
-				count=$(( $count + 1 ))
-				#echo "$count"
-				if [ ! -f "$imvdbVideoData" ]; then
-					imvdbVideoId=$(curl -s "$imvdbVideoUrl" --compressed -H 'User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/116.0' -H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8' -H 'Accept-Language: en-US,en;q=0.5' -H 'Accept-Encoding: gzip, deflate, br' -H 'DNT: 1' -H 'Connection: keep-alive' -H 'Upgrade-Insecure-Requests: 1' -H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Site: none' -H 'Sec-Fetch-User: ?1' | grep "<p>ID:" | grep -o "[[:digit:]]*")
-					imvdbVideoJsonUrl="https://imvdb.com/api/v1/video/$imvdbVideoId?include=sources,featured,credits"
-					log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ${imvdbProcessCount}/${artistImvdbVideoUrlsCount} ::  Downloading Video data"
-
-					curl -s "$imvdbVideoJsonUrl" --compressed -H 'User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/116.0' -H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8' -H 'Accept-Language: en-US,en;q=0.5' -H 'Accept-Encoding: gzip, deflate, br' -H 'DNT: 1' -H 'Connection: keep-alive' -H 'Upgrade-Insecure-Requests: 1' -H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Site: none' -H 'Sec-Fetch-User: ?1' -o "$imvdbVideoData"
-					sleep 0.5
-				fi
-				if [ -f "$imvdbVideoData" ]; then
-					if jq -e . >/dev/null 2>&1 <<<"$(cat "$imvdbVideoData")"; then
-						log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ${imvdbProcessCount}/${artistImvdbVideoUrlsCount} :: Download Complete"
-						break
-					else
-						rm "$imvdbVideoData"
-						if [ $count = 2 ]; then
-							log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ${imvdbProcessCount}/${artistImvdbVideoUrlsCount} :: Download Failed, skipping..."
-							break
-						fi
-					fi
-				else
-					if [ $count = 5 ]; then
-						log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ${imvdbProcessCount}/${artistImvdbVideoUrlsCount} :: Download Failed, skipping..."
-						break
-					fi
-				fi
-			done
-		fi
-	done
 }
 
 DownloadVideo () {
@@ -491,6 +524,7 @@ NotifyWebhook () {
 }
 
 VideoProcess () {
+	imvdbBlocked="false"
 	Configuration
 	AddFeaturedVideoArtists
 
@@ -508,6 +542,7 @@ VideoProcess () {
 	processCount=0
 	for lidarrArtistId in $(echo $lidarrArtistIds); do
 		processCount=$(( $processCount + 1))
+		imvdbCacheFailed="false"
 		lidarrArtistData=$(wget --timeout=0 -q -O - "$arrUrl/api/v1/artist/$lidarrArtistId?apikey=$arrApiKey")
 		lidarrArtistName=$(echo $lidarrArtistData | jq -r .artistName)
 		lidarrArtistMusicbrainzId=$(echo $lidarrArtistData | jq -r .foreignArtistId)
@@ -675,7 +710,11 @@ VideoProcess () {
 			chmod 777 /config/extended/logs/video/complete
 		fi
 
-		touch "/config/extended/logs/video/complete/$lidarrArtistMusicbrainzId"
+		if [ "$imvdbCacheFailed" == "true" ]; then
+			log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: Requests failed, artist will be checked again on the next run..."
+		else
+			touch "/config/extended/logs/video/complete/$lidarrArtistMusicbrainzId"
+		fi
 
 		# Import Artist.nfo file
 		if [ -d "$lidarrArtistPath" ]; then
