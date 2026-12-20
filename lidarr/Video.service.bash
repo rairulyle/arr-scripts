@@ -143,6 +143,69 @@ ImvdbRequest () {
 	return 1
 }
 
+ImvdbParseVideoPage () {
+	# $1 = saved html of an imvdb video page, prints the video record as json
+	python3 - "$1" <<'PYTHON'
+import json
+import re
+import sys
+from html.parser import HTMLParser
+
+
+class VideoPage(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.meta = {}
+        self.title = ""
+        self.slugs = []
+        self.in_heading = False
+        self.in_title = False
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "meta" and attrs.get("property"):
+            self.meta.setdefault(attrs["property"], attrs.get("content") or "")
+        elif tag == "h1":
+            self.in_heading = self.in_title = True
+        elif self.in_heading:
+            # The title ends at the first tag: <small> holds the version ("BRLLNT Remix"), <br> starts the artist line
+            self.in_title = False
+            artist = re.search(r"imvdb\.com/n/([^/?#]+)", attrs.get("href") or "") if tag == "a" else None
+            if artist:
+                self.slugs.append(artist.group(1))
+
+    def handle_endtag(self, tag):
+        if tag == "h1":
+            self.in_heading = self.in_title = False
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title += data
+
+
+with open(sys.argv[1], encoding="utf-8", errors="replace") as file:
+    page = VideoPage()
+    page.feed(file.read())
+    page.close()
+
+title = page.title.strip()
+if not title or not page.meta.get("og:title"):
+    sys.exit("not an imvdb video page")
+
+year = re.search(r"\((\d{4})\)\s*\|\s*IMVDb\s*$", page.meta["og:title"])
+youtube = re.search(r"youtube\.com/(?:v|embed)/([\w-]+)", page.meta.get("og:video", ""))
+
+print(json.dumps({
+    "song_title": title,
+    "year": int(year.group(1)) if year else None,
+    "image": {"o": page.meta.get("og:image", "")},
+    "artists": [{"slug": slug} for slug in page.slugs[:1]],
+    "featured_artists": [{"slug": slug} for slug in page.slugs[1:]],
+    "sources": [{"source": "youtube", "source_data": youtube.group(1), "is_primary": True}] if youtube else [],
+}))
+PYTHON
+}
+
 ImvdbRecordIsValid () {
 	jq -e '.song_title | strings | length > 0' "$1" >/dev/null 2>&1
 }
@@ -219,14 +282,13 @@ ImvdbCache () {
 			continue
 		fi
 
-		imvdbVideoId=$(grep "<p>ID:" "$imvdbPageFile" | grep -o "[[:digit:]]*")
-		if ImvdbRequest "https://imvdb.com/api/v1/video/$imvdbVideoId?include=sources,featured,credits" "$imvdbRecordFile" && ImvdbRecordIsValid "$imvdbRecordFile"; then
+		if ImvdbParseVideoPage "$imvdbPageFile" > "$imvdbRecordFile" && ImvdbRecordIsValid "$imvdbRecordFile"; then
 			mv "$imvdbRecordFile" "$imvdbVideoData"
 			imvdbNewRecordCount=$(( $imvdbNewRecordCount + 1 ))
 			log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ${imvdbProcessCount}/${artistImvdbVideoUrlsCount} :: Download Complete"
 		else
 			imvdbCacheFailed="true"
-			log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ${imvdbProcessCount}/${artistImvdbVideoUrlsCount} :: ERROR :: No video data, skipping..."
+			log "${processCount}/${lidarrArtistIdsCount} :: $lidarrArtistName :: IMVDB :: ${imvdbProcessCount}/${artistImvdbVideoUrlsCount} :: ERROR :: Video page could not be read, skipping..."
 		fi
 	done
 	rm -f "$imvdbPageFile" "$imvdbRecordFile"
@@ -619,7 +681,7 @@ VideoProcess () {
 					videoTitleClean="$(echo "$imvdbVideoTitle" | sed 's%/%-%g')"
 					videoTitleClean="$(echo "$videoTitleClean" | sed -e "s/[:alpha:][:digit:]._' -/ /g" -e "s/  */ /g" | sed 's/^[.]*//' | sed 's/[.]*$//g' | sed 's/^ *//g' | sed 's/ *$//g')"
 					imvdbVideoYear=""
-					imvdbVideoYear="$(cat "$imvdbVideoData" | jq -r .year)"
+					imvdbVideoYear="$(cat "$imvdbVideoData" | jq -r '.year // empty')"
 					imvdbVideoImage="$(cat "$imvdbVideoData" | jq -r .image.o)"
 					imvdbVideoArtistsSlug="$(cat "$imvdbVideoData" | jq -r .artists[].slug)"
 					echo "$lidarrArtistName" > /config/extended/cache/imvdb/$imvdbVideoArtistsSlug
