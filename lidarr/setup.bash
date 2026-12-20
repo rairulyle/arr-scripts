@@ -1,5 +1,5 @@
 #!/usr/bin/with-contenv bash
-scriptVersion="1.5.4"
+scriptVersion="1.5.5"
 SMA_PATH="/usr/local/sma"
 
 if [ -f /config/setup_version.txt ]; then
@@ -127,6 +127,24 @@ if [ ! -f /config/extended/beets-config-lidarr.yaml ]; then
 	curl -sfL "https://raw.githubusercontent.com/rairulyle/arr-scripts/main/lidarr/beets-config-lidarr.yaml" -o /config/extended/beets-config-lidarr.yaml
 	echo "Done"
 fi
+
+# Beets only queries MusicBrainz when its plugin is listed. To opt out, set "disabled_plugins: musicbrainz" in the config.
+enableBeetsMusicbrainz () {
+	if ! grep -q '^plugins:' "$1" || grep -Eq '^(plugins:[^#]*|[[:space:]]*-[[:space:]]*)\bmusicbrainz\b' "$1"; then
+		echo "Beets musicbrainz plugin already enabled in $1"
+	elif grep -Eq '^plugins:[[:space:]]*(\[|[[:alnum:]])' "$1" && \
+		sed -i -E -e 's/^(plugins:[[:space:]]*)\[/\1[musicbrainz, /' -e 's/^(plugins:[[:space:]]*)([[:alnum:]])/\1musicbrainz \2/' "$1"; then
+		echo "Enabled the Beets musicbrainz plugin in $1"
+	else
+		echo "WARNING: Add musicbrainz to the plugins in $1, Beets cannot match albums without it"
+	fi
+	if ! grep -q '^musicbrainz:' "$1"; then
+		printf '\nmusicbrainz:\n    data_source_mismatch_penalty: 0.0\n' >> "$1" || \
+			echo "WARNING: Set data_source_mismatch_penalty to 0.0 for musicbrainz in $1, Beets may reject good matches without it"
+	fi
+}
+enableBeetsMusicbrainz /config/extended/beets-config.yaml
+enableBeetsMusicbrainz /config/extended/beets-config-lidarr.yaml
 
 if [ ! -f /config/extended/deemix_config.json ]; then
   echo "Download Deemix config..."
